@@ -5,6 +5,31 @@ Todos los cambios notables de este proyecto se documentan en este archivo.
 El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y este proyecto se adhiere al [Versionado Semántico](https://semver.org/lang/es/).
 
+## [1.1.0] - 2026-07-18
+
+### Añadido
+
+- Fecha límite opcional por tarea: `agregar "X" --vence AAAA-MM-DD`, con
+  validación del formato (mensaje de error claro y código de salida 2 si la
+  fecha es inválida). El campo se guarda en el JSON como `vence`
+  (fecha ISO o `null`).
+- Columna `Vence` en `listar`, con la marca `¡VENCIDA!` junto a la fecha de
+  las tareas pendientes cuya fecha límite ya pasó.
+- Nuevo comando `editar <id>` con las opciones `--descripcion`, `--prioridad`,
+  `--vence AAAA-MM-DD` y `--sin-vence` (quita la fecha límite); requiere al
+  menos una opción y avisa con claridad si la tarea no existe.
+- Nuevo comando `estadisticas`: total de tareas, pendientes, completadas,
+  porcentaje completado, vencidas y desglose por prioridad.
+- Funciones de servicio `editar`, `esta_vencida`, `calcular_estadisticas`
+  (con la dataclass `Estadisticas`), `validar_fecha` y `hoy_por_defecto`
+  (punto único e inyectable para obtener la fecha «hoy», lo que permite tests
+  deterministas).
+
+### Cambiado
+
+- El modelo `Tarea` incorpora el campo opcional `vence`; los archivos JSON
+  guardados con la versión 1.0.0 (sin ese campo) se cargan sin cambios.
+
 ## [1.0.0] - 2026-07-18
 
 ### Añadido

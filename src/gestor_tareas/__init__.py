@@ -5,6 +5,6 @@ Expone los modelos de dominio principales y la versión del paquete.
 
 from gestor_tareas.modelos import Prioridad, Tarea
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = ["Prioridad", "Tarea", "__version__"]

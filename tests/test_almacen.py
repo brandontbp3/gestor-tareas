@@ -24,9 +24,29 @@ def test_guardar_y_cargar_ida_y_vuelta(tmp_path: Path) -> None:
     tareas = [
         Tarea(id=1, descripcion="Comprar café", prioridad=Prioridad.ALTA),
         Tarea(id=2, descripcion="Leer", completada=True),
+        Tarea(id=3, descripcion="Con fecha límite", vence="2026-08-01"),
     ]
     almacen.guardar(tareas)
     assert almacen.cargar() == tareas
+
+
+def test_guardar_incluye_el_campo_vence(tmp_path: Path) -> None:
+    ruta = tmp_path / "tareas.json"
+    AlmacenJSON(ruta).guardar([Tarea(id=1, descripcion="x", vence="2026-08-01")])
+    assert '"vence": "2026-08-01"' in ruta.read_text(encoding="utf-8")
+
+
+def test_cargar_archivo_de_version_1_0_0_sin_vence(tmp_path: Path) -> None:
+    ruta = tmp_path / "tareas.json"
+    ruta.write_text(
+        '[{"id": 1, "descripcion": "Antigua", "prioridad": "alta", '
+        '"completada": false, "creada": "2026-01-01T00:00:00"}]',
+        encoding="utf-8",
+    )
+    tareas = AlmacenJSON(ruta).cargar()
+    assert len(tareas) == 1
+    assert tareas[0].vence is None
+    assert tareas[0].descripcion == "Antigua"
 
 
 def test_guardar_lista_vacia(tmp_path: Path) -> None:

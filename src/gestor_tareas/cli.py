@@ -11,12 +11,25 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from datetime import date
 from pathlib import Path
 
 from gestor_tareas import __version__
 from gestor_tareas.almacen import VARIABLE_ENTORNO, AlmacenJSON, ErrorDeAlmacen
 from gestor_tareas.modelos import Prioridad, Tarea
-from gestor_tareas.servicio import TareaNoEncontradaError, agregar, completar, eliminar, filtrar
+from gestor_tareas.servicio import (
+    Estadisticas,
+    TareaNoEncontradaError,
+    agregar,
+    calcular_estadisticas,
+    completar,
+    editar,
+    eliminar,
+    esta_vencida,
+    filtrar,
+    hoy_por_defecto,
+    validar_fecha,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,12 +46,52 @@ def _configurar_consola() -> None:
             flujo.reconfigure(encoding="utf-8", errors="replace")
 
 
-def _formatear_tabla(tareas: list[Tarea]) -> str:
-    """Devuelve las tareas formateadas como una tabla de texto."""
-    lineas = [f"{'ID':<4} {'Estado':<10} {'Prioridad':<10} Descripción", "-" * 60]
+def _fecha_limite(texto: str) -> str:
+    """Tipo de argparse que valida una fecha límite en formato AAAA-MM-DD.
+
+    Raises:
+        argparse.ArgumentTypeError: Si la fecha no es válida (argparse la
+            convierte en un error de uso con código de salida 2).
+    """
+    try:
+        return validar_fecha(texto)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _formatear_tabla(tareas: list[Tarea], hoy: date) -> str:
+    """Devuelve las tareas formateadas como una tabla de texto.
+
+    Args:
+        tareas: Tareas a mostrar.
+        hoy: Fecha usada como «hoy» para marcar las tareas vencidas.
+    """
+    lineas = [f"{'ID':<4} {'Estado':<10} {'Prioridad':<10} {'Vence':<21} Descripción", "-" * 75]
     for tarea in tareas:
         estado = "✓ Hecha" if tarea.completada else "Pendiente"
-        lineas.append(f"{tarea.id:<4} {estado:<10} {tarea.prioridad.value:<10} {tarea.descripcion}")
+        vence = tarea.vence if tarea.vence is not None else "-"
+        if esta_vencida(tarea, hoy):
+            vence = f"{vence} ¡VENCIDA!"
+        lineas.append(
+            f"{tarea.id:<4} {estado:<10} {tarea.prioridad.value:<10} {vence:<21} "
+            f"{tarea.descripcion}"
+        )
+    return "\n".join(lineas)
+
+
+def _formatear_estadisticas(estadisticas: Estadisticas) -> str:
+    """Devuelve las estadísticas formateadas como texto de varias líneas."""
+    lineas = [
+        f"Total de tareas: {estadisticas.total}",
+        f"Pendientes:      {estadisticas.pendientes}",
+        f"Completadas:     {estadisticas.completadas} ({estadisticas.porcentaje_completado:.1f}%)",
+        f"Vencidas:        {estadisticas.vencidas}",
+        "Por prioridad:",
+    ]
+    lineas.extend(
+        f"  {prioridad.value:<6} {cantidad}"
+        for prioridad, cantidad in estadisticas.por_prioridad.items()
+    )
     return "\n".join(lineas)
 
 
@@ -76,6 +129,13 @@ def crear_parser() -> argparse.ArgumentParser:
         default=Prioridad.MEDIA.value,
         help="Prioridad de la tarea (por defecto: media)",
     )
+    p_agregar.add_argument(
+        "--vence",
+        type=_fecha_limite,
+        default=None,
+        metavar="AAAA-MM-DD",
+        help="Fecha límite opcional de la tarea (formato AAAA-MM-DD)",
+    )
 
     p_listar = subparsers.add_parser("listar", help="Listar tareas")
     p_listar.add_argument(
@@ -96,6 +156,37 @@ def crear_parser() -> argparse.ArgumentParser:
     p_eliminar = subparsers.add_parser("eliminar", help="Eliminar una tarea")
     p_eliminar.add_argument("id", type=int, help="Identificador de la tarea")
 
+    p_editar = subparsers.add_parser("editar", help="Editar una tarea existente")
+    p_editar.add_argument("id", type=int, help="Identificador de la tarea")
+    p_editar.add_argument(
+        "-d",
+        "--descripcion",
+        default=None,
+        help="Nueva descripción de la tarea",
+    )
+    p_editar.add_argument(
+        "-p",
+        "--prioridad",
+        choices=[prioridad.value for prioridad in Prioridad],
+        default=None,
+        help="Nueva prioridad de la tarea",
+    )
+    grupo_vence = p_editar.add_mutually_exclusive_group()
+    grupo_vence.add_argument(
+        "--vence",
+        type=_fecha_limite,
+        default=None,
+        metavar="AAAA-MM-DD",
+        help="Nueva fecha límite de la tarea (formato AAAA-MM-DD)",
+    )
+    grupo_vence.add_argument(
+        "--sin-vence",
+        action="store_true",
+        help="Quita la fecha límite de la tarea",
+    )
+
+    subparsers.add_parser("estadisticas", help="Mostrar estadísticas de las tareas")
+
     return parser
 
 
@@ -104,16 +195,17 @@ def _ejecutar_comando(args: argparse.Namespace, almacen: AlmacenJSON) -> int:
     tareas = almacen.cargar()
 
     if args.comando == "agregar":
-        tarea = agregar(tareas, args.descripcion, Prioridad(args.prioridad))
+        tarea = agregar(tareas, args.descripcion, Prioridad(args.prioridad), vence=args.vence)
         almacen.guardar(tareas)
-        print(f"Tarea #{tarea.id} agregada: {tarea.descripcion}")
+        sufijo = f" (vence {tarea.vence})" if tarea.vence is not None else ""
+        print(f"Tarea #{tarea.id} agregada: {tarea.descripcion}{sufijo}")
     elif args.comando == "listar":
         prioridad = Prioridad(args.prioridad) if args.prioridad else None
         filtradas = filtrar(tareas, solo_pendientes=args.pendientes, prioridad=prioridad)
         if not filtradas:
             print("No hay tareas.")
         else:
-            print(_formatear_tabla(filtradas))
+            print(_formatear_tabla(filtradas, hoy_por_defecto()))
     elif args.comando == "completar":
         tarea = completar(tareas, args.id)
         almacen.guardar(tareas)
@@ -122,6 +214,19 @@ def _ejecutar_comando(args: argparse.Namespace, almacen: AlmacenJSON) -> int:
         tarea = eliminar(tareas, args.id)
         almacen.guardar(tareas)
         print(f"Tarea #{tarea.id} eliminada.")
+    elif args.comando == "editar":
+        tarea = editar(
+            tareas,
+            args.id,
+            descripcion=args.descripcion,
+            prioridad=Prioridad(args.prioridad) if args.prioridad else None,
+            vence=args.vence,
+            quitar_vence=args.sin_vence,
+        )
+        almacen.guardar(tareas)
+        print(f"Tarea #{tarea.id} actualizada.")
+    elif args.comando == "estadisticas":
+        print(_formatear_estadisticas(calcular_estadisticas(tareas, hoy=hoy_por_defecto())))
     return 0
 
 
@@ -137,6 +242,17 @@ def main(argv: list[str] | None = None) -> int:
     _configurar_consola()
     parser = crear_parser()
     args = parser.parse_args(argv)
+    if (
+        args.comando == "editar"
+        and args.descripcion is None
+        and args.prioridad is None
+        and args.vence is None
+        and not args.sin_vence
+    ):
+        parser.error(
+            "editar requiere al menos una opción "
+            "(--descripcion, --prioridad, --vence o --sin-vence)"
+        )
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",
